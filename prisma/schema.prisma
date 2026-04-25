@@ -1,0 +1,605 @@
+// SupplyPulse — AI-powered supply chain planning platform
+// Multi-tenant SaaS schema for PostgreSQL
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Plan {
+  FREE
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+
+  @@map("plan")
+}
+
+enum UserRole {
+  ADMIN
+  MANAGER
+  PLANNER
+  VIEWER
+
+  @@map("user_role")
+}
+
+enum ProductStatus {
+  ACTIVE
+  DISCONTINUED
+  END_OF_LIFE
+  NEW
+
+  @@map("product_status")
+}
+
+enum AbcClass {
+  A
+  B
+  C
+
+  @@map("abc_class")
+}
+
+enum XyzClass {
+  X
+  Y
+  Z
+
+  @@map("xyz_class")
+}
+
+enum WarehouseType {
+  PRIMARY
+  SECONDARY
+  DISTRIBUTION_CENTER
+  THIRD_PARTY
+
+  @@map("warehouse_type")
+}
+
+enum SupplierStatus {
+  ACTIVE
+  INACTIVE
+  ON_HOLD
+  PROBATION
+
+  @@map("supplier_status")
+}
+
+enum PeriodType {
+  DAILY
+  WEEKLY
+  MONTHLY
+
+  @@map("period_type")
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  SENT
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+
+  @@map("purchase_order_status")
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+
+  @@map("priority")
+}
+
+enum AlertType {
+  STOCKOUT
+  SUPPLIER_DELAY
+  FORECAST_DRIFT
+  EXPIRATION
+  CAPACITY
+  ANOMALY
+  SYSTEM
+
+  @@map("alert_type")
+}
+
+enum AlertSeverity {
+  CRITICAL
+  WARNING
+  INFO
+
+  @@map("alert_severity")
+}
+
+enum AlertStatus {
+  ACTIVE
+  ACKNOWLEDGED
+  RESOLVED
+  SNOOZED
+
+  @@map("alert_status")
+}
+
+enum ImportDataType {
+  PRODUCT_CATALOG
+  SALES_HISTORY
+  INVENTORY_LEVELS
+  SUPPLIER_DATA
+
+  @@map("import_data_type")
+}
+
+enum ImportStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+
+  @@map("import_status")
+}
+
+enum PromotionStatus {
+  PLANNING
+  UPCOMING
+  ACTIVE
+  COMPLETED
+  CANCELLED
+
+  @@map("promotion_status")
+}
+
+// ---------------------------------------------------------------------------
+// Core — Tenancy & Auth
+// ---------------------------------------------------------------------------
+
+model Organization {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String
+  slug           String   @unique
+  industry       String?
+  timezone       String   @default("America/New_York")
+  currency       String   @default("USD") @db.VarChar(3)
+  plan           Plan     @default(FREE)
+  skuLimit       Int      @default(100) @map("sku_limit")
+  warehouseLimit Int      @default(1) @map("warehouse_limit")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  users            User[]
+  warehouses       Warehouse[]
+  products         Product[]
+  suppliers        Supplier[]
+  inventoryRecords InventoryRecord[]
+  forecastRecords  ForecastRecord[]
+  purchaseOrders   PurchaseOrder[]
+  supplierMetrics  SupplierMetric[]
+  salesRecords     SalesRecord[]
+  alerts           Alert[]
+  importJobs       ImportJob[]
+  promotions       Promotion[]
+
+  @@map("organizations")
+}
+
+model User {
+  id             String    @id @default(uuid()) @db.Uuid
+  email          String    @unique
+  name           String?
+  passwordHash   String?   @map("password_hash")
+  role           UserRole  @default(VIEWER)
+  organizationId String    @map("organization_id") @db.Uuid
+  emailVerified  DateTime? @map("email_verified")
+  image          String?
+  lastLoginAt    DateTime? @map("last_login_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  // Relations
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  accounts       Account[]
+  sessions       Session[]
+  purchaseOrders PurchaseOrder[] @relation("CreatedByUser")
+  resolvedAlerts Alert[]         @relation("ResolvedByUser")
+  importJobs     ImportJob[]     @relation("ImportCreatedByUser")
+
+  @@index([organizationId])
+  @@index([email])
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(uuid()) @db.Uuid
+  userId            String  @map("user_id") @db.Uuid
+  type              String
+  provider          String
+  providerAccountId String  @map("provider_account_id")
+  refreshToken      String? @map("refresh_token") @db.Text
+  accessToken       String? @map("access_token") @db.Text
+  expiresAt         Int?    @map("expires_at")
+  tokenType         String? @map("token_type")
+  scope             String?
+  idToken           String? @map("id_token") @db.Text
+  sessionState      String? @map("session_state")
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(uuid()) @db.Uuid
+  sessionToken String   @unique @map("session_token")
+  userId       String   @map("user_id") @db.Uuid
+  expires      DateTime
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ---------------------------------------------------------------------------
+// Supply Chain — Products & Inventory
+// ---------------------------------------------------------------------------
+
+model Product {
+  id            String        @id @default(uuid()) @db.Uuid
+  sku           String        @db.VarChar(100)
+  name          String
+  description   String?       @db.Text
+  category      String?
+  subcategory   String?
+  unitCost      Decimal?      @map("unit_cost") @db.Decimal(12, 4)
+  unitPrice     Decimal?      @map("unit_price") @db.Decimal(12, 4)
+  unitOfMeasure String?       @map("unit_of_measure") @db.VarChar(20)
+  weight        Decimal?      @db.Decimal(10, 4)
+  dimensions    String?       @db.VarChar(100)
+  status        ProductStatus @default(ACTIVE)
+  abcClass      AbcClass?     @map("abc_class")
+  xyzClass      XyzClass?     @map("xyz_class")
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  inventoryRecords   InventoryRecord[]
+  forecastRecords    ForecastRecord[]
+  purchaseOrderItems PurchaseOrderItem[]
+  salesRecords       SalesRecord[]
+  alerts             Alert[]
+
+  @@unique([organizationId, sku])
+  @@index([organizationId])
+  @@index([status])
+  @@index([category])
+  @@map("products")
+}
+
+model Warehouse {
+  id                 String        @id @default(uuid()) @db.Uuid
+  name               String
+  code               String        @db.VarChar(20)
+  address            String?
+  city               String?
+  state              String?       @db.VarChar(100)
+  country            String?       @db.VarChar(100)
+  zipCode            String?       @map("zip_code") @db.VarChar(20)
+  capacity           Int?
+  currentUtilization Decimal?      @map("current_utilization") @db.Decimal(5, 2)
+  type               WarehouseType @default(PRIMARY)
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  organization     Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  inventoryRecords InventoryRecord[]
+  alerts           Alert[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId])
+  @@map("warehouses")
+}
+
+model InventoryRecord {
+  id                String    @id @default(uuid()) @db.Uuid
+  productId         String    @map("product_id") @db.Uuid
+  warehouseId       String    @map("warehouse_id") @db.Uuid
+  quantityOnHand    Int       @default(0) @map("quantity_on_hand")
+  quantityReserved  Int       @default(0) @map("quantity_reserved")
+  quantityAvailable Int       @default(0) @map("quantity_available")
+  reorderPoint      Int?      @map("reorder_point")
+  safetyStock       Int?      @map("safety_stock")
+  maxStock          Int?      @map("max_stock")
+  daysOfSupply      Decimal?  @map("days_of_supply") @db.Decimal(8, 2)
+  lotNumber         String?   @map("lot_number") @db.VarChar(100)
+  expirationDate    DateTime? @map("expiration_date") @db.Date
+  lastCountDate     DateTime? @map("last_count_date") @db.Date
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  product      Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  warehouse    Warehouse    @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, warehouseId])
+  @@index([organizationId])
+  @@index([productId, warehouseId])
+  @@map("inventory_records")
+}
+
+// ---------------------------------------------------------------------------
+// Supply Chain — Forecasting & Demand
+// ---------------------------------------------------------------------------
+
+model ForecastRecord {
+  id               String     @id @default(uuid()) @db.Uuid
+  productId        String     @map("product_id") @db.Uuid
+  forecastDate     DateTime   @map("forecast_date") @db.Date
+  periodType       PeriodType @default(DAILY) @map("period_type")
+  forecastedDemand Decimal    @map("forecasted_demand") @db.Decimal(12, 2)
+  actualDemand     Decimal?   @map("actual_demand") @db.Decimal(12, 2)
+  confidenceUpper  Decimal?   @map("confidence_upper") @db.Decimal(12, 2)
+  confidenceLower  Decimal?   @map("confidence_lower") @db.Decimal(12, 2)
+  forecastAccuracy Decimal?   @map("forecast_accuracy") @db.Decimal(5, 2)
+  model            String?    @db.Text
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  product      Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([productId])
+  @@index([forecastDate])
+  @@map("forecast_records")
+}
+
+model SalesRecord {
+  id         String   @id @default(uuid()) @db.Uuid
+  productId  String   @map("product_id") @db.Uuid
+  saleDate   DateTime @map("sale_date") @db.Date
+  quantity   Int
+  revenue    Decimal  @db.Decimal(12, 2)
+  channel    String?  @db.VarChar(100)
+  customerId String?  @map("customer_id") @db.VarChar(100)
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  product      Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([productId])
+  @@index([saleDate])
+  @@map("sales_records")
+}
+
+// ---------------------------------------------------------------------------
+// Supply Chain — Suppliers & Procurement
+// ---------------------------------------------------------------------------
+
+model Supplier {
+  id              String         @id @default(uuid()) @db.Uuid
+  name            String
+  code            String         @db.VarChar(50)
+  contactName     String?        @map("contact_name")
+  contactEmail    String?        @map("contact_email")
+  contactPhone    String?        @map("contact_phone") @db.VarChar(30)
+  address         String?
+  city            String?
+  state           String?        @db.VarChar(100)
+  country         String?        @db.VarChar(100)
+  avgLeadTimeDays Decimal?       @map("avg_lead_time_days") @db.Decimal(6, 2)
+  onTimeRate      Decimal?       @map("on_time_rate") @db.Decimal(5, 2)
+  qualityScore    Decimal?       @map("quality_score") @db.Decimal(5, 2)
+  overallScore    Decimal?       @map("overall_score") @db.Decimal(5, 2)
+  status          SupplierStatus @default(ACTIVE)
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  purchaseOrders  PurchaseOrder[]
+  supplierMetrics SupplierMetric[]
+  alerts          Alert[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId])
+  @@index([status])
+  @@map("suppliers")
+}
+
+model PurchaseOrder {
+  id                   String              @id @default(uuid()) @db.Uuid
+  poNumber             String              @map("po_number") @db.VarChar(50)
+  supplierId           String              @map("supplier_id") @db.Uuid
+  status               PurchaseOrderStatus @default(DRAFT)
+  totalValue           Decimal?            @map("total_value") @db.Decimal(14, 2)
+  currency             String              @default("USD") @db.VarChar(3)
+  orderDate            DateTime?           @map("order_date") @db.Date
+  expectedDeliveryDate DateTime?           @map("expected_delivery_date") @db.Date
+  actualDeliveryDate   DateTime?           @map("actual_delivery_date") @db.Date
+  priority             Priority            @default(MEDIUM)
+  notes                String?             @db.Text
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdById    String?  @map("created_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  supplier     Supplier             @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  createdBy    User?                @relation("CreatedByUser", fields: [createdById], references: [id], onDelete: SetNull)
+  items        PurchaseOrderItem[]
+
+  @@unique([organizationId, poNumber])
+  @@index([organizationId])
+  @@index([supplierId])
+  @@index([status])
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderItem {
+  id              String  @id @default(uuid()) @db.Uuid
+  purchaseOrderId String  @map("purchase_order_id") @db.Uuid
+  productId       String  @map("product_id") @db.Uuid
+  quantity        Int
+  unitCost        Decimal @map("unit_cost") @db.Decimal(12, 4)
+  totalCost       Decimal @map("total_cost") @db.Decimal(14, 2)
+  quantityReceived Int    @default(0) @map("quantity_received")
+
+  // Relations
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  product       Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([purchaseOrderId])
+  @@index([productId])
+  @@map("purchase_order_items")
+}
+
+model SupplierMetric {
+  id                String   @id @default(uuid()) @db.Uuid
+  supplierId        String   @map("supplier_id") @db.Uuid
+  period            DateTime @db.Date
+  onTimeRate        Decimal? @map("on_time_rate") @db.Decimal(5, 2)
+  avgLeadTimeDays   Decimal? @map("avg_lead_time_days") @db.Decimal(6, 2)
+  qualityScore      Decimal? @map("quality_score") @db.Decimal(5, 2)
+  responseTimeHours Decimal? @map("response_time_hours") @db.Decimal(8, 2)
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  supplier     Supplier     @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([supplierId])
+  @@index([period])
+  @@map("supplier_metrics")
+}
+
+// ---------------------------------------------------------------------------
+// Operations — Alerts, Imports, Promotions
+// ---------------------------------------------------------------------------
+
+model Alert {
+  id          String        @id @default(uuid()) @db.Uuid
+  type        AlertType
+  severity    AlertSeverity @default(WARNING)
+  title       String
+  message     String        @db.Text
+  productId   String?       @map("product_id") @db.Uuid
+  supplierId  String?       @map("supplier_id") @db.Uuid
+  warehouseId String?       @map("warehouse_id") @db.Uuid
+  status      AlertStatus   @default(ACTIVE)
+  resolvedAt  DateTime?     @map("resolved_at")
+  resolvedById String?      @map("resolved_by_id") @db.Uuid
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  product      Product?     @relation(fields: [productId], references: [id], onDelete: SetNull)
+  supplier     Supplier?    @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  warehouse    Warehouse?   @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  resolvedBy   User?        @relation("ResolvedByUser", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([status])
+  @@index([type])
+  @@index([severity])
+  @@map("alerts")
+}
+
+model ImportJob {
+  id               String         @id @default(uuid()) @db.Uuid
+  fileName         String         @map("file_name")
+  fileSize         Int            @map("file_size")
+  dataType         ImportDataType @map("data_type")
+  status           ImportStatus   @default(PENDING)
+  totalRecords     Int?           @map("total_records")
+  processedRecords Int?           @map("processed_records")
+  errorCount       Int            @default(0) @map("error_count")
+  errors           Json?
+
+  organizationId String    @map("organization_id") @db.Uuid
+  createdById    String?   @map("created_by_id") @db.Uuid
+  startedAt      DateTime? @map("started_at")
+  completedAt    DateTime? @map("completed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("ImportCreatedByUser", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@index([status])
+  @@map("import_jobs")
+}
+
+model Promotion {
+  id              String          @id @default(uuid()) @db.Uuid
+  name            String
+  description     String?         @db.Text
+  startDate       DateTime        @map("start_date") @db.Date
+  endDate         DateTime        @map("end_date") @db.Date
+  expectedLift    Float?          @map("expected_lift")
+  actualLift      Float?          @map("actual_lift")
+  status          PromotionStatus @default(PLANNING)
+  affectedSkuCount Int?           @map("affected_sku_count")
+  revenueImpact   Decimal?        @map("revenue_impact") @db.Decimal(14, 2)
+
+  organizationId String   @map("organization_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([status])
+  @@index([startDate, endDate])
+  @@map("promotions")
+}
