@@ -1,0 +1,16 @@
+[Unit]
+Description=SupplyPulse - AI Supply Chain Platform
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=deploy
+WorkingDirectory=/var/www/supply-pulse
+ExecStart=/usr/bin/node .next/standalone/server.js
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
