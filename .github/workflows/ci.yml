@@ -1,0 +1,105 @@
+name: CI / CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Lint, Typecheck & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Lint
+        run: npm run lint
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
+
+  deploy:
+    name: Deploy to Hetzner VPS
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Build
+        run: npm run build
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.HETZNER_CO_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p ${{ secrets.HETZNER_CO_PORT || 22 }} ${{ secrets.HETZNER_CO_HOST }} >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Deploy via rsync
+        env:
+          DEPLOY_HOST: ${{ secrets.HETZNER_CO_HOST }}
+          DEPLOY_USER: ${{ secrets.HETZNER_CO_USER }}
+          DEPLOY_PORT: ${{ secrets.HETZNER_CO_PORT || 22 }}
+        run: |
+          rsync -avz --delete \
+            -e "ssh -i ~/.ssh/deploy_key -p ${DEPLOY_PORT}" \
+            --include='.next/***' \
+            --include='prisma/***' \
+            --include='deploy/***' \
+            --include='package.json' \
+            --include='package-lock.json' \
+            --include='next.config.ts' \
+            --include='prisma.config.ts' \
+            --include='public/***' \
+            --exclude='*' \
+            ./ ${DEPLOY_USER}@${DEPLOY_HOST}:/var/www/supply-pulse/
+
+      - name: Run remote deploy script
+        env:
+          DEPLOY_HOST: ${{ secrets.HETZNER_CO_HOST }}
+          DEPLOY_USER: ${{ secrets.HETZNER_CO_USER }}
+          DEPLOY_PORT: ${{ secrets.HETZNER_CO_PORT || 22 }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -p ${DEPLOY_PORT} ${DEPLOY_USER}@${DEPLOY_HOST} \
+            'bash /var/www/supply-pulse/deploy/deploy.sh'
+
+      - name: Cleanup SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
